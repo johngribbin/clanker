@@ -1,0 +1,15 @@
+[Unit]
+Description=Clanker — Minimal Pi-based Personal Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/clanker
+ExecStart=/usr/bin/env node %h/clanker/dist/cli.js run --config %h/.clanker/config/config.yaml
+Restart=on-failure
+RestartSec=5
+Environment=NODE_ENV=production
+
+[Install]
+WantedBy=default.target

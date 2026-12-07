@@ -1,0 +1,23 @@
+# Dependencies & build
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Local personal config, secrets, state, and workspaces (NEVER commit PII)
+.env
+.env.*
+!.env.example
+config.local.yaml
+*.local.yaml
+data/
+state/
+logs/
+*.db
+*.db-shm
+*.db-wal
+*.jsonl
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
