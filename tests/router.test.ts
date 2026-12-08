@@ -28,6 +28,12 @@ function makeFixture() {
       pruneToolOutputChars: 1500,
       keepRecentToolResults: 2,
     },
+    voice: {
+      enabled: true,
+      whisperBin: "whisper-cli",
+      modelPath: "/tmp/ggml-base.en.bin",
+      language: "en",
+    },
     signal: {
       httpUrl: "http://127.0.0.1:8081",
       account: "+15550000000",
@@ -52,6 +58,7 @@ function makeFixture() {
   };
 
   const sent: Array<{ chatId: string; text: string }> = [];
+  let attachmentFetches = 0;
   const transport: Transport = {
     name: "signal",
     start: async () => {},
@@ -59,6 +66,10 @@ function makeFixture() {
     send: async (chatId, text) => {
       sent.push({ chatId, text });
       return { success: true };
+    },
+    fetchAttachment: async () => {
+      attachmentFetches += 1;
+      return Buffer.from("fake-audio-bytes");
     },
   };
 
@@ -98,12 +109,17 @@ function makeFixture() {
     runAgentPrompt: async () => "",
   });
 
+  let transcriberCalls = 0;
   const router = new ChannelRouter({
     config,
     transport,
     executor,
     ledger,
     scheduler,
+    transcriber: async () => {
+      transcriberCalls += 1;
+      return "Add oat milk to the list";
+    },
   });
 
   const baseMsg: InboundMessage = {
@@ -123,6 +139,8 @@ function makeFixture() {
     baseMsg,
     getExecutorCalls: () => executorCalls,
     getResets: () => resets,
+    getAttachmentFetches: () => attachmentFetches,
+    getTranscriberCalls: () => transcriberCalls,
     cleanup: () => {
       ledger.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -165,6 +183,39 @@ describe("ChannelRouter", () => {
     await f.router.handleInbound(f.baseMsg);
     expect(f.getExecutorCalls()).toBe(1);
     expect(f.sent[2].text).toBe("echo:[From Alice]: Add milk to the list");
+    f.cleanup();
+  });
+
+  it("transcribes voice notes for allowed senders and skips unauthorized voice notes", async () => {
+    const f = makeFixture();
+    const voiceAtt = {
+      id: "att-1",
+      contentType: "audio/aac",
+      size: 2048,
+      voiceNote: true,
+    };
+
+    // Unauthorized sender must not trigger fetch or transcription
+    await f.router.handleInbound({
+      ...f.baseMsg,
+      senderId: "+19999999999",
+      text: "",
+      attachments: [voiceAtt],
+    });
+    expect(f.getAttachmentFetches()).toBe(0);
+    expect(f.getTranscriberCalls()).toBe(0);
+    expect(f.getExecutorCalls()).toBe(0);
+
+    // Authorized sender voice note is fetched, transcribed, and routed like text
+    await f.router.handleInbound({
+      ...f.baseMsg,
+      text: "",
+      attachments: [voiceAtt],
+    });
+    expect(f.getAttachmentFetches()).toBe(1);
+    expect(f.getTranscriberCalls()).toBe(1);
+    expect(f.getExecutorCalls()).toBe(1);
+    expect(f.sent[0].text).toBe("echo:[From Alice]: [Voice note]: Add oat milk to the list");
     f.cleanup();
   });
 });

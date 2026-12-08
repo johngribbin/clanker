@@ -70,4 +70,57 @@ describe("SignalTransport helpers", () => {
     expect(chunks.length).toBeGreaterThan(1);
     for (const c of chunks) expect(c.length).toBeLessThanOrEqual(500);
   });
+
+  it("parses voice note envelopes with empty text and drops non-audio attachment-only envelopes", () => {
+    const voiceMsg = parseSignalEnvelope(
+      {
+        envelope: {
+          sourceNumber: "+15551111111",
+          sourceUuid: "uuid-alice",
+          sourceName: "Alice",
+          timestamp: 1700000001000,
+          dataMessage: {
+            message: null,
+            attachments: [
+              {
+                id: "987654321",
+                contentType: "audio/aac",
+                size: 12345,
+                voiceNote: true,
+              },
+            ],
+          },
+        },
+      },
+      "+15550000000",
+      () => false,
+    );
+
+    expect(voiceMsg).not.toBeNull();
+    expect(voiceMsg?.text).toBe("");
+    expect(voiceMsg?.attachments).toEqual([
+      {
+        id: "987654321",
+        contentType: "audio/aac",
+        filename: undefined,
+        size: 12345,
+        voiceNote: true,
+      },
+    ]);
+
+    const imageOnly = parseSignalEnvelope(
+      {
+        envelope: {
+          sourceNumber: "+15551111111",
+          dataMessage: {
+            message: null,
+            attachments: [{ id: "111", contentType: "image/jpeg", size: 5000 }],
+          },
+        },
+      },
+      "+15550000000",
+      () => false,
+    );
+    expect(imageOnly).toBeNull();
+  });
 });

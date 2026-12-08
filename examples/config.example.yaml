@@ -19,6 +19,13 @@ defaults:
   pruneToolOutputChars: 1500
   keepRecentToolResults: 2
 
+# Optional local-only Signal voice note transcription via whisper.cpp (audio never leaves host)
+voice:
+  enabled: false
+  whisperBin: whisper-cli
+  modelPath: ~/.clanker/models/ggml-base.en.bin
+  language: en
+
 signal:
   # Connects to an already-running local signal-cli HTTP JSON-RPC + SSE daemon.
   # Clanker NEVER links, unlinks, or restarts signal-cli.
@@ -45,7 +52,7 @@ channels:
       - "+15551111111"
     workspaceDir: ~/.clanker/data/workspaces/personal-dm
     promptFile: ./prompts/personal-dm.md
-    tools: [read, edit, write, bash, schedule]
+    tools: [read, edit, write, bash, schedule, web_search]
 
   - name: work-group
     kind: group
