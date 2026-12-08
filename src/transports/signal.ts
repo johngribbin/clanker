@@ -1,4 +1,12 @@
-import type { InboundHandler, InboundMessage, MentionInfo, SendResult, Transport } from "./types.js";
+import type {
+  InboundAttachment,
+  InboundHandler,
+  InboundMessage,
+  MentionInfo,
+  SendResult,
+  Transport,
+} from "./types.js";
+import { isAudioAttachment } from "../transcribe.js";
 
 export interface SignalTransportOptions {
   httpUrl: string;
@@ -15,11 +23,20 @@ interface RawSignalMention {
   length?: number;
 }
 
+interface RawSignalAttachment {
+  id?: string | number;
+  contentType?: string;
+  filename?: string | null;
+  size?: number;
+  voiceNote?: boolean;
+}
+
 interface RawSignalDataMessage {
   message?: string | null;
   groupInfo?: { groupId?: string; groupName?: string } | null;
   mentions?: RawSignalMention[];
   quote?: { text?: string; id?: number; author?: string } | null;
+  attachments?: RawSignalAttachment[];
 }
 
 interface RawSignalEnvelope {
@@ -104,7 +121,17 @@ export function parseSignalEnvelope(
   if (senderId === botAccount && !isNoteToSelf) return null;
 
   const text = (dataMsg.message ?? "").trim();
-  if (!text) return null; // drop contentless envelopes (receipts, profile key updates)
+  const attachments: InboundAttachment[] = (dataMsg.attachments ?? [])
+    .filter((a) => a.id !== undefined && a.id !== null && Boolean(a.contentType))
+    .map((a) => ({
+      id: String(a.id),
+      contentType: String(a.contentType),
+      filename: a.filename ?? undefined,
+      size: typeof a.size === "number" ? a.size : undefined,
+      voiceNote: a.voiceNote === true,
+    }));
+  const hasAudio = attachments.some(isAudioAttachment);
+  if (!text && !hasAudio) return null; // drop contentless envelopes (receipts, profile key updates)
 
   const groupId = dataMsg.groupInfo?.groupId;
   const isGroup = Boolean(groupId);
@@ -128,6 +155,7 @@ export function parseSignalEnvelope(
     timestampMs: env.timestamp ?? Date.now(),
     mentions,
     replyToText: dataMsg.quote?.text ?? undefined,
+    attachments: attachments.length > 0 ? attachments : undefined,
   };
 }
 
@@ -302,7 +330,7 @@ export class SignalTransport implements Transport {
     return this.recentSentTimestamps.delete(ts);
   }
 
-  private async rpc(method: string, params: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+  private async rpcRaw(method: string, params: Record<string, unknown>): Promise<unknown> {
     const resp = await fetch(`${this.httpUrl}/api/v1/rpc`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -318,13 +346,43 @@ export class SignalTransport implements Transport {
       throw new Error(`signal-cli RPC HTTP ${resp.status}`);
     }
     const data = (await resp.json()) as {
-      result?: Record<string, unknown>;
+      result?: unknown;
       error?: { message?: string };
     };
     if (data.error) {
       throw new Error(`signal-cli RPC ${method} error: ${data.error.message ?? JSON.stringify(data.error)}`);
     }
     return data.result ?? null;
+  }
+
+  private async rpc(method: string, params: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+    const result = await this.rpcRaw(method, params);
+    return result && typeof result === "object" ? (result as Record<string, unknown>) : null;
+  }
+
+  async fetchAttachment(attachment: InboundAttachment, msg: InboundMessage): Promise<Buffer> {
+    const params: Record<string, unknown> = {
+      account: this.account,
+      id: attachment.id,
+    };
+    if (msg.chatId.startsWith("group:")) {
+      params.groupId = msg.chatId.slice(6);
+    } else {
+      params.recipient = this.uuidByNumber.get(msg.chatId) ?? msg.senderUuid ?? msg.chatId;
+    }
+
+    const result = await this.rpcRaw("getAttachment", params);
+    const b64 =
+      typeof result === "string"
+        ? result
+        : result && typeof result === "object" && typeof (result as { data?: unknown }).data === "string"
+          ? ((result as { data: string }).data)
+          : null;
+
+    if (!b64) {
+      throw new Error(`signal-cli getAttachment returned no data for attachment ${attachment.id}`);
+    }
+    return Buffer.from(b64, "base64");
   }
 
   private targetParams(chatId: string): Record<string, unknown> {
