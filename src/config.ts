@@ -4,7 +4,7 @@ import os from "node:os";
 import YAML from "yaml";
 import { z } from "zod";
 
-export const ToolNameSchema = z.enum(["read", "write", "edit", "bash", "schedule"]);
+export const ToolNameSchema = z.enum(["read", "write", "edit", "bash", "schedule", "web_search"]);
 export type ToolName = z.infer<typeof ToolNameSchema>;
 
 export const ThinkingLevelSchema = z.enum(["off", "minimal", "low", "medium", "high"]);

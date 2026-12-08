@@ -45,7 +45,7 @@ channels:
       - "+15551111111"
     workspaceDir: ~/.clanker/data/workspaces/personal-dm
     promptFile: ./prompts/personal-dm.md
-    tools: [read, edit, write, bash, schedule]
+    tools: [read, edit, write, bash, schedule, web_search]
 
   - name: work-group
     kind: group
