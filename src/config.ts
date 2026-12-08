@@ -4,7 +4,7 @@ import os from "node:os";
 import YAML from "yaml";
 import { z } from "zod";
 
-export const ToolNameSchema = z.enum(["read", "write", "edit", "bash", "schedule"]);
+export const ToolNameSchema = z.enum(["read", "write", "edit", "bash", "schedule", "web_search"]);
 export type ToolName = z.infer<typeof ToolNameSchema>;
 
 export const ThinkingLevelSchema = z.enum(["off", "minimal", "low", "medium", "high"]);
@@ -27,6 +27,14 @@ export const DefaultsSchema = z.object({
   pruneToolOutputChars: z.number().int().min(200).default(1500),
   keepRecentToolResults: z.number().int().min(1).default(2),
 });
+
+export const VoiceConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  whisperBin: z.string().default("whisper-cli"),
+  modelPath: z.string().optional(),
+  language: z.string().default("en"),
+});
+export type VoiceConfig = z.infer<typeof VoiceConfigSchema>;
 
 export const SignalConfigSchema = z.object({
   httpUrl: z.string().url().default("http://127.0.0.1:8081"),
@@ -69,6 +77,7 @@ export const ClankerConfigSchema = z.object({
   dataDir: z.string().default("~/.clanker/data"),
   budget: BudgetSchema.default({}),
   defaults: DefaultsSchema.default({}),
+  voice: VoiceConfigSchema.default({}),
   signal: SignalConfigSchema.optional(),
   channels: z.array(ChannelConfigSchema).min(1),
 });
@@ -142,6 +151,9 @@ export function loadConfig(configPath: string): ClankerConfig {
 
   // Resolve all paths relative to config directory or ~
   cfg.dataDir = expandPath(cfg.dataDir, configDir);
+  if (cfg.voice.modelPath) {
+    cfg.voice.modelPath = expandPath(cfg.voice.modelPath, configDir);
+  }
   cfg.channels = cfg.channels.map((ch) => ({
     ...ch,
     workspaceDir: expandPath(ch.workspaceDir, configDir),

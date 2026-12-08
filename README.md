@@ -18,8 +18,8 @@ So I threw Hermes out and built `clanker`. My ultimate goal is a fully sovereign
 
 ## What it does
 
-- Routes Signal DMs and group chats (via an existing local `signal-cli` daemon) to separate channels, each with its own workspace, system prompt, model, and tool list.
-- Edits plain markdown files (`todo.md`, an Obsidian vault, project notes) using 5 small built-in tools: `read`, `write`, `edit`, `bash`, and `schedule`.
+- Routes Signal DMs, group chats, and voice notes (via an existing local `signal-cli` daemon) to separate channels, each with its own workspace, system prompt, model, and tool list.
+- Edits plain markdown files (`todo.md`, an Obsidian vault, project notes) using 5 small built-in tools: `read`, `write`, `edit`, `bash`, and `schedule`, plus an opt-in per-channel `web_search` tool (DuckDuckGo, no API key needed).
 - Runs scheduled reminders and recurring jobs. Plain text reminders post straight to Signal with zero LLM calls. Only jobs that have to read files or summarize data spin up an isolated one-shot agent run.
 - Stays silent in group chats when two people `@mention` each other, without calling the model.
 - Answers `/status`, `/new`, `/costs`, and `/jobs` locally with zero tokens.
@@ -60,11 +60,13 @@ Every piece lives in one file:
 
 - `src/cli.ts`: CLI commands (`run`, `chat`, `check`, `stats`, `jobs`).
 - `src/config.ts`: Zod-validated YAML loader with `${ENV}` substitution after parsing (so phone numbers like `+1555...` stay strings).
-- `src/transports/signal.ts`: Talks to `signal-cli` over HTTP JSON-RPC + SSE (`127.0.0.1:8081`), handles reconnects, drops outbound echoes, and formats markdown for Signal.
+- `src/transports/signal.ts`: Talks to `signal-cli` over HTTP JSON-RPC + SSE (`127.0.0.1:8081`), fetches voice attachments via `getAttachment`, handles reconnects, drops outbound echoes, and formats markdown for Signal.
+- `src/transcribe.ts`: Local-only Signal voice transcription via `ffmpeg` and `whisper-cli` (audio never leaves the host).
 - `src/transports/cli.ts`: Stdin/stdout transport implementing the same interface so you can test locally without Signal.
 - `src/router.ts`: Matches inbound messages to channels, enforces sender allowlists and group `@mention` silence, queues messages per channel, and handles slash commands.
 - `src/pi-runner.ts`: Wires up `pi-agent-core` and `pi-ai`, refreshes the local clock before each request, prunes old tool outputs, records token usage, and handles 503/429 failover.
-- `src/tools.ts`: The 5 workspace tools (`read`, `write`, `edit`, `bash`, `schedule`).
+- `src/tools.ts`: The workspace tools (`read`, `write`, `edit`, `bash`, `schedule`, and opt-in `web_search`).
+- `src/web-search.ts`: Zero-key DuckDuckGo web search with compact result formatting.
 - `src/context-guard.ts`: Pure functions for idle resets, pruning stale multi-KB tool outputs, and trimming history on user-turn boundaries.
 - `src/scheduler.ts`: DST-safe cron and one-shot scheduler saved to `jobs.json`.
 - `src/ledger.ts`: Small `node:sqlite` table tracking tokens and spend per call.

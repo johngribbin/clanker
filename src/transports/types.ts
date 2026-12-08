@@ -5,6 +5,14 @@ export interface MentionInfo {
   length?: number;
 }
 
+export interface InboundAttachment {
+  id: string;
+  contentType: string;
+  filename?: string;
+  size?: number;
+  voiceNote?: boolean;
+}
+
 export interface InboundMessage {
   transport: "signal" | "cli";
   /** Target ID used to reply back (`group:<id>` or E.164/UUID or `cli:<channel>`) */
@@ -18,6 +26,7 @@ export interface InboundMessage {
   timestampMs: number;
   mentions: MentionInfo[];
   replyToText?: string;
+  attachments?: InboundAttachment[];
 }
 
 export interface SendResult {
@@ -34,4 +43,5 @@ export interface Transport {
   stop(): Promise<void>;
   send(chatId: string, text: string): Promise<SendResult>;
   sendTyping?(chatId: string): Promise<void>;
+  fetchAttachment?(attachment: InboundAttachment, msg: InboundMessage): Promise<Buffer>;
 }

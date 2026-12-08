@@ -6,6 +6,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { int, lit, obj, opt, str, union } from "@earendil-works/pi-schema";
 import type { ToolName } from "./config.js";
 import type { JobScheduler } from "./scheduler.js";
+import { formatSearchResults, searchWeb } from "./web-search.js";
 
 const execAsync = promisify(exec);
 const MAX_OUTPUT_CHARS = 24_000;
@@ -200,12 +201,39 @@ function createScheduleTool(
   };
 }
 
+function createWebSearchTool(fetchFn?: typeof fetch): AgentTool<any> {
+  return {
+    name: "web_search",
+    label: "Web Search",
+    description:
+      "Search the web for current information and links. Returns compact titles, URLs, and snippets.",
+    parameters: obj({
+      query: str({ description: "Search query" }),
+      count: opt(int({ description: "Number of results (1-10, optional)" })),
+    }),
+    async execute(_id, params, signal) {
+      try {
+        const results = await searchWeb(params.query, {
+          maxResults: params.count,
+          signal,
+          fetchFn,
+        });
+        return textResult(formatSearchResults(params.query.trim(), results));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return textResult(`Web search failed: ${msg}`, true);
+      }
+    },
+  };
+}
+
 export function buildChannelTools(
   toolNames: ToolName[],
   workspaceDir: string,
   channelName: string,
   scheduler: JobScheduler,
   timezone: string,
+  fetchFn?: typeof fetch,
 ): AgentTool<any>[] {
   const builders: Record<ToolName, () => AgentTool<any>> = {
     read: () => createReadTool(workspaceDir),
@@ -213,6 +241,7 @@ export function buildChannelTools(
     edit: () => createEditTool(workspaceDir),
     bash: () => createBashTool(workspaceDir),
     schedule: () => createScheduleTool(channelName, scheduler, timezone),
+    web_search: () => createWebSearchTool(fetchFn),
   };
   return toolNames.map((name) => builders[name]());
 }

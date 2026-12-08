@@ -1,8 +1,18 @@
-import { resolveChannelSettings, type ChannelConfig, type ClankerConfig } from "./config.js";
+import {
+  resolveChannelSettings,
+  type ChannelConfig,
+  type ClankerConfig,
+  type VoiceConfig,
+} from "./config.js";
 import { CostLedger } from "./ledger.js";
 import type { ChannelSessionInfo, TurnResult } from "./pi-runner.js";
 import { JobScheduler } from "./scheduler.js";
-import type { InboundMessage, MentionInfo, Transport } from "./transports/types.js";
+import {
+  isAudioAttachment,
+  MAX_VOICE_BYTES,
+  transcribeAudio,
+} from "./transcribe.js";
+import type { InboundAttachment, InboundMessage, MentionInfo, Transport } from "./transports/types.js";
 
 export interface AgentExecutor {
   runTurn(
@@ -14,6 +24,12 @@ export interface AgentExecutor {
   getChannelSessionInfo(channel: ChannelConfig): ChannelSessionInfo;
 }
 
+export type AudioTranscriber = (
+  audio: Buffer,
+  attachment: InboundAttachment,
+  cfg: VoiceConfig,
+) => Promise<string>;
+
 export interface RouterOptions {
   config: ClankerConfig;
   transport: Transport;
@@ -21,6 +37,7 @@ export interface RouterOptions {
   ledger: CostLedger;
   scheduler: JobScheduler;
   botAccount?: string;
+  transcriber?: AudioTranscriber;
   onLog?: (level: "info" | "warn" | "error", msg: string) => void;
 }
 
@@ -58,6 +75,7 @@ export class ChannelRouter {
   private readonly ledger: CostLedger;
   private readonly scheduler: JobScheduler;
   private readonly botAccount?: string;
+  private readonly transcriber: AudioTranscriber;
   private readonly log: (level: "info" | "warn" | "error", msg: string) => void;
   private readonly queues = new Map<string, Promise<void>>();
 
@@ -68,6 +86,7 @@ export class ChannelRouter {
     this.ledger = opts.ledger;
     this.scheduler = opts.scheduler;
     this.botAccount = opts.botAccount ?? opts.config.signal?.account;
+    this.transcriber = opts.transcriber ?? ((audio, att, cfg) => transcribeAudio(audio, att, cfg));
     this.log = opts.onLog ?? (() => {});
   }
 
@@ -127,9 +146,10 @@ export class ChannelRouter {
 
   private async processMessage(channel: ChannelConfig, msg: InboundMessage): Promise<void> {
     const trimmed = msg.text.trim();
+    const audioAttachments = (msg.attachments ?? []).filter(isAudioAttachment);
 
-    // Built-in zero-token slash commands
-    if (trimmed === "/new" || trimmed === "/reset") {
+    // Built-in zero-token slash commands (text-only messages)
+    if (audioAttachments.length === 0 && (trimmed === "/new" || trimmed === "/reset")) {
       this.executor.resetChannel(channel.name);
       await this.transport.send(msg.chatId, `Session reset for **${channel.name}**.`);
       return;
@@ -187,18 +207,71 @@ export class ChannelRouter {
       cleanText = cleanText.replaceAll(`@${this.botAccount}`, "").replace(/\s{2,}/g, " ").trim();
     }
 
+    const shouldTranscribe = audioAttachments.length > 0 && this.cfg.voice.enabled;
+    if (!cleanText && !shouldTranscribe) return;
+
+    await this.transport.sendTyping?.(msg.chatId);
+
+    // Transcribe any Signal audio/voice attachments before routing to the agent
+    const transcripts: string[] = [];
+    if (shouldTranscribe) {
+      if (!this.transport.fetchAttachment) {
+        if (!cleanText) {
+          await this.transport.send(
+            msg.chatId,
+            "⚠️ Voice notes are not supported by this transport.",
+          );
+          return;
+        }
+      } else {
+        for (const att of audioAttachments) {
+          if (att.size !== undefined && att.size > MAX_VOICE_BYTES) {
+            const errMsg = `Voice note too large (${Math.round(att.size / 1024 / 1024)} MB > ${Math.round(MAX_VOICE_BYTES / 1024 / 1024)} MB limit).`;
+            this.log("warn", `[voice:${channel.name}] ${errMsg}`);
+            if (!cleanText) {
+              await this.transport.send(msg.chatId, `⚠️ ${errMsg}`);
+              return;
+            }
+            continue;
+          }
+          try {
+            const bytes = await this.transport.fetchAttachment(att, msg);
+            const text = await this.transcriber(bytes, att, this.cfg.voice);
+            this.log(
+              "info",
+              `[voice:${channel.name}] Transcribed ${att.contentType} (${bytes.byteLength} bytes) locally`,
+            );
+            transcripts.push(text);
+          } catch (err) {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            this.log("error", `[voice:${channel.name}] Transcription failed: ${errMsg}`);
+            if (!cleanText && transcripts.length === 0) {
+              await this.transport.send(msg.chatId, `⚠️ Could not transcribe voice note: ${errMsg}`);
+              return;
+            }
+          }
+        }
+      }
+    }
+
+    const bodyParts: string[] = [];
+    if (cleanText) bodyParts.push(cleanText);
+    for (const t of transcripts) {
+      bodyParts.push(`[Voice note]: ${t}`);
+    }
+    const finalBody = bodyParts.join("\n").trim();
+    if (!finalBody) return;
+
     // Prefix sender name in group chats so the agent knows who spoke
     const promptParts: string[] = [];
     if (msg.replyToText) {
       promptParts.push(`[Replying to: "${msg.replyToText.slice(0, 240)}"]`);
     }
     if (msg.chatType === "group") {
-      promptParts.push(`[From ${msg.senderName}]: ${cleanText}`);
+      promptParts.push(`[From ${msg.senderName}]: ${finalBody}`);
     } else {
-      promptParts.push(cleanText);
+      promptParts.push(finalBody);
     }
-
-    await this.transport.sendTyping?.(msg.chatId);
 
     try {
       const res = await this.executor.runTurn(
