@@ -5,6 +5,7 @@ import {
   contentText,
   createModels,
   type AssistantMessage,
+  type ImageContent,
   type MutableModels,
 } from "@earendil-works/pi-ai";
 import { googleProvider } from "@earendil-works/pi-ai/providers/google";
@@ -182,10 +183,10 @@ export class PiChannelRunner {
           },
           estimateTokens(freshPrompt),
         );
-        if (guarded.prunedTools > 0 || guarded.trimmedMessages > 0) {
+        if (guarded.prunedTools > 0 || guarded.prunedImages > 0 || guarded.trimmedMessages > 0) {
           this.onLog(
             "info",
-            `[context-guard:${channel.name}] prunedTools=${guarded.prunedTools} (reclaimed ${guarded.reclaimedChars} chars), trimmedMsgs=${guarded.trimmedMessages}`,
+            `[context-guard:${channel.name}] prunedTools=${guarded.prunedTools} (reclaimed ${guarded.reclaimedChars} chars), prunedImages=${guarded.prunedImages}, trimmedMsgs=${guarded.trimmedMessages}`,
           );
         }
 
@@ -230,8 +231,16 @@ export class PiChannelRunner {
     active: ActiveSession,
     channel: ChannelConfig,
     promptText: string,
+    images?: ImageContent[],
   ): Promise<string> {
     const settings = resolveChannelSettings(this.cfg, channel);
+    const hasImages = Boolean(images && images.length > 0);
+    if (hasImages && !active.agent.state.model.input.includes("image")) {
+      throw new Error(
+        `Model "${settings.provider}/${settings.model}" does not support image inputs.`,
+      );
+    }
+
     const candidates = [
       settings.model,
       ...settings.fallbackModels.filter((m) => m !== settings.model),
@@ -243,6 +252,7 @@ export class PiChannelRunner {
       if (i > 0) {
         const nextModel = this.models.getModel(settings.provider, modelId);
         if (!nextModel) continue;
+        if (hasImages && !nextModel.input.includes("image")) continue;
         this.onLog(
           "warn",
           `[fallback:${channel.name}] Transient provider error; falling back to ${settings.provider}/${modelId}`,
@@ -250,7 +260,7 @@ export class PiChannelRunner {
         active.agent.state.model = nextModel;
       }
 
-      await active.agent.prompt(promptText);
+      await active.agent.prompt(promptText, images);
       const lastAssistant = [...active.agent.state.messages]
         .reverse()
         .find((m) => m.role === "assistant") as AssistantMessage | undefined;
@@ -279,6 +289,7 @@ export class PiChannelRunner {
     channel: ChannelConfig,
     userMessage: string,
     source: "chat" | "cli" = "chat",
+    images?: ImageContent[],
   ): Promise<TurnResult> {
     const budget = this.ledger.checkBudget(
       this.cfg.budget.dailyUsd,
@@ -307,7 +318,7 @@ export class PiChannelRunner {
     }
 
     active.turnStats = { calls: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0, costUsd: 0, startedAtMs: Date.now() };
-    const reply = await this.promptWithFallback(active, channel, userMessage);
+    const reply = await this.promptWithFallback(active, channel, userMessage, images);
     active.lastActivityMs = Date.now();
 
     return {

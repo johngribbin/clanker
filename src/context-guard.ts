@@ -31,7 +31,8 @@ export function extractMessageTextLength(content: unknown): number {
       if (typeof part === "string") total += part.length;
       else if (part && typeof part === "object") {
         const obj = part as Record<string, unknown>;
-        if (typeof obj.text === "string") total += obj.text.length;
+        if (obj.type === "image") total += 4000; // ~1,000 estimated tokens (providers tokenize by tiles, not base64 bytes)
+        else if (typeof obj.text === "string") total += obj.text.length;
         else if (typeof obj.thinking === "string") total += obj.thinking.length;
         else total += JSON.stringify(obj).length;
       }
@@ -105,6 +106,42 @@ export function pruneOldToolOutputs<T extends SimpleMessage>(
 }
 
 /**
+ * Strip raw base64 image blocks from earlier user turns while preserving images
+ * attached to the active (most recent) user turn. Prevents re-paying image tokens
+ * on subsequent messages in the same session.
+ */
+export function pruneOldImages<T extends SimpleMessage>(
+  messages: ReadonlyArray<T>,
+): { messages: T[]; prunedCount: number } {
+  let lastUserIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === "user") {
+      lastUserIdx = i;
+      break;
+    }
+  }
+
+  let prunedCount = 0;
+  const out = messages.map((msg, idx) => {
+    if (msg.role !== "user" || idx >= lastUserIdx || !Array.isArray(msg.content)) {
+      return msg;
+    }
+    let changed = false;
+    const nextContent = msg.content.map((part) => {
+      if (part && typeof part === "object" && (part as Record<string, unknown>).type === "image") {
+        prunedCount += 1;
+        changed = true;
+        return { type: "text", text: "[earlier image attachment omitted to save tokens]" };
+      }
+      return part;
+    });
+    return changed ? { ...msg, content: nextContent } : msg;
+  });
+
+  return { messages: out, prunedCount };
+}
+
+/**
  * Trim oldest turns to stay within both `maxMessages` and `maxContextTokens`.
  * Always starts on a `user` turn boundary so tool-call / tool-result pairs stay valid.
  */
@@ -112,9 +149,16 @@ export function enforceContextBudget<T extends SimpleMessage>(
   messages: ReadonlyArray<T>,
   opts: ContextGuardOptions,
   systemPromptTokens = 0,
-): { messages: T[]; trimmedMessages: number; prunedTools: number; reclaimedChars: number } {
+): {
+  messages: T[];
+  trimmedMessages: number;
+  prunedTools: number;
+  prunedImages: number;
+  reclaimedChars: number;
+} {
+  const prunedImg = pruneOldImages(messages);
   const pruned = pruneOldToolOutputs(
-    messages,
+    prunedImg.messages,
     opts.pruneToolOutputChars,
     opts.keepRecentToolResults,
   );
@@ -148,6 +192,7 @@ export function enforceContextBudget<T extends SimpleMessage>(
     messages: current,
     trimmedMessages: startLen - current.length,
     prunedTools: pruned.prunedCount,
+    prunedImages: prunedImg.prunedCount,
     reclaimedChars: pruned.reclaimedChars,
   };
 }

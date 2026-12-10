@@ -1,6 +1,18 @@
+import fs from "node:fs";
+import path from "node:path";
 import readline from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
-import type { InboundHandler, SendResult, Transport } from "./types.js";
+import type { InboundAttachment, InboundHandler, SendResult, Transport } from "./types.js";
+
+const EXT_TO_IMAGE_MIME: Record<string, string> = {
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".png": "image/png",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".heic": "image/heic",
+  ".heif": "image/heif",
+};
 
 export class CliTransport implements Transport {
   readonly name = "cli";
@@ -17,7 +29,9 @@ export class CliTransport implements Transport {
   async start(onMessage: InboundHandler): Promise<void> {
     this.running = true;
     this.rl = readline.createInterface({ input, output });
-    output.write(`clanker CLI chat [${this.channelName}] — type /new, /status, /costs, or /exit\n\n`);
+    output.write(
+      `clanker CLI chat [${this.channelName}] — type /image <path> [caption], /new, /status, /costs, or /exit\n\n`,
+    );
 
     while (this.running) {
       let line: string;
@@ -33,6 +47,41 @@ export class CliTransport implements Transport {
         break;
       }
 
+      let text = trimmed;
+      let attachments: InboundAttachment[] | undefined;
+
+      if (trimmed.startsWith("/image ")) {
+        const rest = trimmed.slice(7).trim();
+        const match = rest.match(/^(?:"([^"]+)"|'([^']+)'|(\S+))(?:\s+(.*))?$/);
+        const filePath = match?.[1] ?? match?.[2] ?? match?.[3];
+        const caption = (match?.[4] ?? "").trim();
+        if (!filePath) {
+          output.write("\nUsage: /image <path> [caption]\n\n");
+          continue;
+        }
+        const resolved = path.resolve(filePath);
+        if (!fs.existsSync(resolved)) {
+          output.write(`\nFile not found: ${resolved}\n\n`);
+          continue;
+        }
+        const ext = path.extname(resolved).toLowerCase();
+        const contentType = EXT_TO_IMAGE_MIME[ext];
+        if (!contentType) {
+          output.write(`\nUnsupported image extension "${ext}". Supported: ${Object.keys(EXT_TO_IMAGE_MIME).join(", ")}\n\n`);
+          continue;
+        }
+        const stat = fs.statSync(resolved);
+        text = caption;
+        attachments = [
+          {
+            id: resolved,
+            contentType,
+            filename: path.basename(resolved),
+            size: stat.size,
+          },
+        ];
+      }
+
       await onMessage({
         transport: "cli",
         chatId: `cli:${this.channelName}`,
@@ -40,12 +89,17 @@ export class CliTransport implements Transport {
         chatName: this.channelName,
         senderId: this.senderName,
         senderName: this.senderName,
-        text: trimmed,
+        text,
         timestampMs: Date.now(),
         mentions: [],
+        attachments,
       });
     }
     this.rl.close();
+  }
+
+  async fetchAttachment(attachment: InboundAttachment): Promise<Buffer> {
+    return fs.readFileSync(attachment.id);
   }
 
   async stop(): Promise<void> {

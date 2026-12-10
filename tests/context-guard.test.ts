@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   enforceContextBudget,
+  estimateMessagesTokens,
+  pruneOldImages,
   pruneOldToolOutputs,
   shouldResetForIdle,
   type SimpleMessage,
@@ -56,5 +58,52 @@ describe("context-guard", () => {
     expect(res.messages.length).toBeLessThanOrEqual(6);
     expect(res.messages[0].role).toBe("user");
     expect(res.trimmedMessages).toBeGreaterThan(0);
+  });
+
+  it("estimates image blocks realistically and prunes images from earlier user turns", () => {
+    const hugeBase64 = "A".repeat(1_200_000);
+    const msgs: SimpleMessage[] = [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "remind me about this bill" },
+          { type: "image", mimeType: "image/png", data: hugeBase64 },
+        ],
+      },
+      { role: "assistant", content: "Set reminder for Electric Co ($142.50)." },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "and this one too" },
+          { type: "image", mimeType: "image/jpeg", data: hugeBase64 },
+        ],
+      },
+    ];
+
+    // Token estimate must NOT count 1.2M base64 chars as 300K tokens
+    expect(estimateMessagesTokens([msgs[0]])).toBeLessThan(2000);
+
+    const pruned = pruneOldImages(msgs);
+    expect(pruned.prunedCount).toBe(1);
+    const oldParts = pruned.messages[0].content as Array<{ type: string; text?: string }>;
+    const latestParts = pruned.messages[2].content as Array<{ type: string; data?: string }>;
+    expect(oldParts[1].type).toBe("text");
+    expect(oldParts[1].text).toContain("omitted to save tokens");
+    expect(latestParts[1].type).toBe("image");
+    expect(latestParts[1].data).toBe(hugeBase64);
+
+    const guarded = enforceContextBudget(
+      msgs,
+      {
+        idleResetMinutes: 60,
+        maxContextTokens: 24_000,
+        maxMessages: 24,
+        pruneToolOutputChars: 1500,
+        keepRecentToolResults: 2,
+      },
+      1000,
+    );
+    expect(guarded.prunedImages).toBe(1);
+    expect(guarded.trimmedMessages).toBe(0);
   });
 });
