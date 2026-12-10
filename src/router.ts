@@ -1,9 +1,11 @@
+import type { ImageContent } from "@earendil-works/pi-ai";
 import {
   resolveChannelSettings,
   type ChannelConfig,
   type ClankerConfig,
   type VoiceConfig,
 } from "./config.js";
+import { isImageAttachment, prepareImageContent } from "./images.js";
 import { CostLedger } from "./ledger.js";
 import type { ChannelSessionInfo, TurnResult } from "./pi-runner.js";
 import { JobScheduler } from "./scheduler.js";
@@ -19,6 +21,7 @@ export interface AgentExecutor {
     channel: ChannelConfig,
     userMessage: string,
     source?: "chat" | "cli",
+    images?: ImageContent[],
   ): Promise<TurnResult>;
   resetChannel(channelName: string): boolean;
   getChannelSessionInfo(channel: ChannelConfig): ChannelSessionInfo;
@@ -147,9 +150,11 @@ export class ChannelRouter {
   private async processMessage(channel: ChannelConfig, msg: InboundMessage): Promise<void> {
     const trimmed = msg.text.trim();
     const audioAttachments = (msg.attachments ?? []).filter(isAudioAttachment);
+    const imageAttachments = (msg.attachments ?? []).filter(isImageAttachment);
+    const hasMedia = audioAttachments.length > 0 || imageAttachments.length > 0;
 
     // Built-in zero-token slash commands (text-only messages)
-    if (audioAttachments.length === 0 && (trimmed === "/new" || trimmed === "/reset")) {
+    if (!hasMedia && (trimmed === "/new" || trimmed === "/reset")) {
       this.executor.resetChannel(channel.name);
       await this.transport.send(msg.chatId, `Session reset for **${channel.name}**.`);
       return;
@@ -208,7 +213,8 @@ export class ChannelRouter {
     }
 
     const shouldTranscribe = audioAttachments.length > 0 && this.cfg.voice.enabled;
-    if (!cleanText && !shouldTranscribe) return;
+    const shouldLoadImages = imageAttachments.length > 0 && this.cfg.images.enabled;
+    if (!cleanText && !shouldTranscribe && !shouldLoadImages) return;
 
     await this.transport.sendTyping?.(msg.chatId);
 
@@ -216,7 +222,7 @@ export class ChannelRouter {
     const transcripts: string[] = [];
     if (shouldTranscribe) {
       if (!this.transport.fetchAttachment) {
-        if (!cleanText) {
+        if (!cleanText && !shouldLoadImages) {
           await this.transport.send(
             msg.chatId,
             "⚠️ Voice notes are not supported by this transport.",
@@ -228,7 +234,7 @@ export class ChannelRouter {
           if (att.size !== undefined && att.size > MAX_VOICE_BYTES) {
             const errMsg = `Voice note too large (${Math.round(att.size / 1024 / 1024)} MB > ${Math.round(MAX_VOICE_BYTES / 1024 / 1024)} MB limit).`;
             this.log("warn", `[voice:${channel.name}] ${errMsg}`);
-            if (!cleanText) {
+            if (!cleanText && !shouldLoadImages) {
               await this.transport.send(msg.chatId, `⚠️ ${errMsg}`);
               return;
             }
@@ -245,8 +251,57 @@ export class ChannelRouter {
           } catch (err) {
             const errMsg = err instanceof Error ? err.message : String(err);
             this.log("error", `[voice:${channel.name}] Transcription failed: ${errMsg}`);
-            if (!cleanText && transcripts.length === 0) {
+            if (!cleanText && !shouldLoadImages && transcripts.length === 0) {
               await this.transport.send(msg.chatId, `⚠️ Could not transcribe voice note: ${errMsg}`);
+              return;
+            }
+          }
+        }
+      }
+    }
+
+    // Fetch and prepare any image attachments for multimodal models
+    const images: ImageContent[] = [];
+    if (shouldLoadImages) {
+      if (!this.transport.fetchAttachment) {
+        if (!cleanText && transcripts.length === 0) {
+          await this.transport.send(
+            msg.chatId,
+            "⚠️ Image attachments are not supported by this transport.",
+          );
+          return;
+        }
+      } else {
+        const { maxBytes, maxPerMessage } = this.cfg.images;
+        if (imageAttachments.length > maxPerMessage) {
+          this.log(
+            "warn",
+            `[image:${channel.name}] Received ${imageAttachments.length} images; capping at ${maxPerMessage}`,
+          );
+        }
+        for (const att of imageAttachments.slice(0, maxPerMessage)) {
+          if (att.size !== undefined && att.size > maxBytes) {
+            const errMsg = `Image too large (${Math.round(att.size / 1024 / 1024)} MB > ${Math.round(maxBytes / 1024 / 1024)} MB limit).`;
+            this.log("warn", `[image:${channel.name}] ${errMsg}`);
+            if (!cleanText && transcripts.length === 0 && images.length === 0) {
+              await this.transport.send(msg.chatId, `⚠️ ${errMsg}`);
+              return;
+            }
+            continue;
+          }
+          try {
+            const bytes = await this.transport.fetchAttachment(att, msg);
+            const img = prepareImageContent(bytes, att, maxBytes);
+            this.log(
+              "info",
+              `[image:${channel.name}] Loaded ${img.mimeType} (${bytes.byteLength} bytes)`,
+            );
+            images.push(img);
+          } catch (err) {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            this.log("error", `[image:${channel.name}] Image load failed: ${errMsg}`);
+            if (!cleanText && transcripts.length === 0 && images.length === 0) {
+              await this.transport.send(msg.chatId, `⚠️ Could not read image: ${errMsg}`);
               return;
             }
           }
@@ -258,6 +313,9 @@ export class ChannelRouter {
     if (cleanText) bodyParts.push(cleanText);
     for (const t of transcripts) {
       bodyParts.push(`[Voice note]: ${t}`);
+    }
+    if (bodyParts.length === 0 && images.length > 0) {
+      bodyParts.push("[Image attached with no caption]");
     }
     const finalBody = bodyParts.join("\n").trim();
     if (!finalBody) return;
@@ -278,6 +336,7 @@ export class ChannelRouter {
         channel,
         promptParts.join("\n"),
         msg.transport === "cli" ? "cli" : "chat",
+        images.length > 0 ? images : undefined,
       );
       this.log(
         "info",

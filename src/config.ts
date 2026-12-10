@@ -36,6 +36,13 @@ export const VoiceConfigSchema = z.object({
 });
 export type VoiceConfig = z.infer<typeof VoiceConfigSchema>;
 
+export const ImagesConfigSchema = z.object({
+  enabled: z.boolean().default(true),
+  maxBytes: z.number().int().min(100_000).default(10 * 1024 * 1024),
+  maxPerMessage: z.number().int().min(1).max(10).default(4),
+});
+export type ImagesConfig = z.infer<typeof ImagesConfigSchema>;
+
 export const SignalConfigSchema = z.object({
   httpUrl: z.string().url().default("http://127.0.0.1:8081"),
   account: z.string().min(1),
@@ -78,6 +85,7 @@ export const ClankerConfigSchema = z.object({
   budget: BudgetSchema.default({}),
   defaults: DefaultsSchema.default({}),
   voice: VoiceConfigSchema.default({}),
+  images: ImagesConfigSchema.default({}),
   signal: SignalConfigSchema.optional(),
   channels: z.array(ChannelConfigSchema).min(1),
 });

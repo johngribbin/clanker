@@ -71,7 +71,7 @@ describe("SignalTransport helpers", () => {
     for (const c of chunks) expect(c.length).toBeLessThanOrEqual(500);
   });
 
-  it("parses voice note envelopes with empty text and drops non-audio attachment-only envelopes", () => {
+  it("parses voice note and image envelopes with empty text and drops unsupported attachment-only envelopes", () => {
     const voiceMsg = parseSignalEnvelope(
       {
         envelope: {
@@ -121,6 +121,24 @@ describe("SignalTransport helpers", () => {
       "+15550000000",
       () => false,
     );
-    expect(imageOnly).toBeNull();
+    expect(imageOnly).not.toBeNull();
+    expect(imageOnly?.text).toBe("");
+    expect(imageOnly?.attachments).toHaveLength(1);
+    expect(imageOnly?.attachments?.[0].contentType).toBe("image/jpeg");
+
+    const unsupportedOnly = parseSignalEnvelope(
+      {
+        envelope: {
+          sourceNumber: "+15551111111",
+          dataMessage: {
+            message: null,
+            attachments: [{ id: "222", contentType: "application/octet-stream", size: 5000 }],
+          },
+        },
+      },
+      "+15550000000",
+      () => false,
+    );
+    expect(unsupportedOnly).toBeNull();
   });
 });

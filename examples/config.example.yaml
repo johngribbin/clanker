@@ -26,6 +26,12 @@ voice:
   modelPath: ~/.clanker/models/ggml-base.en.bin
   language: en
 
+# Inbound Signal image attachments (passed directly to multimodal models; pruned after 1 turn)
+images:
+  enabled: true
+  maxBytes: 10485760
+  maxPerMessage: 4
+
 signal:
   # Connects to an already-running local signal-cli HTTP JSON-RPC + SSE daemon.
   # Clanker NEVER links, unlinks, or restarts signal-cli.

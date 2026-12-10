@@ -7,6 +7,7 @@ import type {
   Transport,
 } from "./types.js";
 import { isAudioAttachment } from "../transcribe.js";
+import { isImageAttachment } from "../images.js";
 
 export interface SignalTransportOptions {
   httpUrl: string;
@@ -131,7 +132,8 @@ export function parseSignalEnvelope(
       voiceNote: a.voiceNote === true,
     }));
   const hasAudio = attachments.some(isAudioAttachment);
-  if (!text && !hasAudio) return null; // drop contentless envelopes (receipts, profile key updates)
+  const hasImage = attachments.some(isImageAttachment);
+  if (!text && !hasAudio && !hasImage) return null; // drop contentless envelopes (receipts, profile key updates)
 
   const groupId = dataMsg.groupInfo?.groupId;
   const isGroup = Boolean(groupId);

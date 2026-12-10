@@ -1,3 +1,4 @@
+import type { ImageContent } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import type { ClankerConfig } from "../src/config.js";
 import { CostLedger } from "../src/ledger.js";
@@ -33,6 +34,11 @@ function makeFixture() {
       whisperBin: "whisper-cli",
       modelPath: "/tmp/ggml-base.en.bin",
       language: "en",
+    },
+    images: {
+      enabled: true,
+      maxBytes: 10 * 1024 * 1024,
+      maxPerMessage: 4,
     },
     signal: {
       httpUrl: "http://127.0.0.1:8081",
@@ -74,10 +80,12 @@ function makeFixture() {
   };
 
   let executorCalls = 0;
+  let lastImages: ImageContent[] | undefined;
   let resets = 0;
   const executor: AgentExecutor = {
-    runTurn: async (_ch, msg) => {
+    runTurn: async (_ch, msg, _source, images) => {
       executorCalls += 1;
+      lastImages = images;
       return {
         reply: `echo:${msg}`,
         sessionId: "sess-1",
@@ -138,6 +146,7 @@ function makeFixture() {
     sent,
     baseMsg,
     getExecutorCalls: () => executorCalls,
+    getLastImages: () => lastImages,
     getResets: () => resets,
     getAttachmentFetches: () => attachmentFetches,
     getTranscriberCalls: () => transcriberCalls,
@@ -216,6 +225,68 @@ describe("ChannelRouter", () => {
     expect(f.getTranscriberCalls()).toBe(1);
     expect(f.getExecutorCalls()).toBe(1);
     expect(f.sent[0].text).toBe("echo:[From Alice]: [Voice note]: Add oat milk to the list");
+    f.cleanup();
+  });
+
+  it("loads image attachments for allowed senders, skips unauthorized/silenced images, and enforces size caps", async () => {
+    const f = makeFixture();
+    const imgAtt = {
+      id: "img-1",
+      contentType: "image/png",
+      size: 4096,
+    };
+
+    // Unauthorized sender: 0 attachment fetches, 0 LLM calls
+    await f.router.handleInbound({
+      ...f.baseMsg,
+      senderId: "+19999999999",
+      text: "remind me about this bill",
+      attachments: [imgAtt],
+    });
+    expect(f.getAttachmentFetches()).toBe(0);
+    expect(f.getExecutorCalls()).toBe(0);
+
+    // Human @mentioning another human with an image: 0 fetches, 0 LLM calls
+    await f.router.handleInbound({
+      ...f.baseMsg,
+      text: "@Bob check this photo",
+      mentions: [{ number: "+15552222222" }],
+      attachments: [imgAtt],
+    });
+    expect(f.getAttachmentFetches()).toBe(0);
+    expect(f.getExecutorCalls()).toBe(0);
+
+    // Oversized image with no caption: returns warning with 0 LLM calls
+    await f.router.handleInbound({
+      ...f.baseMsg,
+      text: "",
+      attachments: [{ id: "img-big", contentType: "image/jpeg", size: 20 * 1024 * 1024 }],
+    });
+    expect(f.getAttachmentFetches()).toBe(0);
+    expect(f.getExecutorCalls()).toBe(0);
+    expect(f.sent[0].text).toContain("Image too large");
+
+    // Authorized image + caption: fetched and forwarded as ImageContent[]
+    await f.router.handleInbound({
+      ...f.baseMsg,
+      text: "remind me about this bill in one month",
+      attachments: [imgAtt],
+    });
+    expect(f.getAttachmentFetches()).toBe(1);
+    expect(f.getExecutorCalls()).toBe(1);
+    expect(f.getLastImages()).toHaveLength(1);
+    expect(f.getLastImages()?.[0].mimeType).toBe("image/png");
+    expect(f.sent[1].text).toBe("echo:[From Alice]: remind me about this bill in one month");
+
+    // Authorized captionless image: uses fallback prompt text
+    await f.router.handleInbound({
+      ...f.baseMsg,
+      text: "",
+      attachments: [imgAtt],
+    });
+    expect(f.getAttachmentFetches()).toBe(2);
+    expect(f.getExecutorCalls()).toBe(2);
+    expect(f.sent[2].text).toBe("echo:[From Alice]: [Image attached with no caption]");
     f.cleanup();
   });
 });
