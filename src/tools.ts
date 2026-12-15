@@ -125,6 +125,17 @@ function createBashTool(workspaceDir: string): AgentTool<any> {
   };
 }
 
+function previewActionText(action: { kind: string; text?: string; prompt?: string; command?: string }): string {
+  const raw =
+    action.kind === "message"
+      ? (action.text ?? "")
+      : action.kind === "agent"
+        ? (action.prompt ?? "")
+        : (action.command ?? "");
+  const singleLine = raw.replace(/\s+/g, " ").trim();
+  return singleLine.length > 100 ? `${singleLine.slice(0, 97)}...` : singleLine;
+}
+
 function createScheduleTool(
   channelName: string,
   scheduler: JobScheduler,
@@ -134,13 +145,14 @@ function createScheduleTool(
     name: "schedule",
     label: "Schedule",
     description:
-      "Create, list, or remove scheduled reminders for this channel. " +
-      "ALWAYS use action_kind='message' (zero LLM tokens) for static text reminders. " +
-      "Only use action_kind='agent' when the job must read files or reason dynamically.",
+      "List, add, update, or remove scheduled jobs for this channel. " +
+      "Use action_kind='message' (zero tokens) for static reminders whose exact text is fixed in advance. " +
+      "Use action_kind='agent' whenever the job must read files (like todo.md), check upcoming events, or build a dynamic daily/weekly briefing. " +
+      "Use operation='update' to modify an existing job's time or text instead of creating duplicates.",
     parameters: obj({
-      operation: union([lit("list"), lit("add"), lit("remove")]),
-      name: opt(str({ description: "Short job name" })),
-      id_or_name: opt(str({ description: "Job ID or name to remove" })),
+      operation: union([lit("list"), lit("add"), lit("update"), lit("remove")]),
+      name: opt(str({ description: "Short job name (required for add; optional new name for update)" })),
+      id_or_name: opt(str({ description: "Existing job ID or name (required for update/remove)" })),
       schedule_kind: opt(union([lit("once"), lit("cron")])),
       run_at_iso: opt(str({ description: `ISO-8601 timestamp with offset (${timezone})` })),
       cron_expr: opt(str({ description: `5-field cron expression in ${timezone}` })),
@@ -150,15 +162,25 @@ function createScheduleTool(
     }),
     async execute(_id, params) {
       if (params.operation === "list") {
-        const jobs = scheduler.listJobs(channelName).map((j) => ({
-          id: j.id,
-          name: j.name,
-          enabled: j.enabled,
-          schedule: j.schedule,
-          actionKind: j.action.kind,
-          nextRunAtIso: j.nextRunAtIso,
-        }));
-        return textResult(JSON.stringify({ count: jobs.length, jobs }, null, 2));
+        const allJobs = scheduler.listJobs(channelName);
+        const active = allJobs.filter((j) => j.enabled);
+        const disabledCount = allJobs.length - active.length;
+        if (active.length === 0) {
+          return textResult(
+            disabledCount > 0
+              ? `No active jobs (${disabledCount} past/disabled omitted).`
+              : "No active jobs.",
+          );
+        }
+        const lines = [
+          `Active jobs (${active.length}${disabledCount > 0 ? `, ${disabledCount} disabled omitted` : ""}):`,
+          ...active.map((j) => {
+            const sched = j.schedule.kind === "cron" ? `cron "${j.schedule.expr}"` : `once ${j.schedule.runAtIso}`;
+            const preview = previewActionText(j.action);
+            return `- ${j.id} | ${j.name} | ${sched} | ${j.action.kind} | next=${j.nextRunAtIso ?? "-"} | "${preview}"`;
+          }),
+        ];
+        return textResult(lines.join("\n"));
       }
 
       if (params.operation === "remove") {
@@ -168,6 +190,52 @@ function createScheduleTool(
         return removed
           ? textResult(`Removed "${removed.name}" (${removed.id}).`)
           : textResult(`No job matching "${target}" in ${channelName}.`, true);
+      }
+
+      if (params.operation === "update") {
+        const target = params.id_or_name ?? params.name;
+        if (!target) return textResult("id_or_name is required for update", true);
+
+        const patch: Parameters<JobScheduler["updateJob"]>[1] = {};
+        if (params.id_or_name && params.name) {
+          patch.name = params.name;
+        }
+        if (params.schedule_kind) {
+          patch.schedule =
+            params.schedule_kind === "once"
+              ? { kind: "once", runAtIso: params.run_at_iso ?? "" }
+              : { kind: "cron", expr: params.cron_expr ?? "" };
+        } else if (params.run_at_iso) {
+          patch.schedule = { kind: "once", runAtIso: params.run_at_iso };
+        } else if (params.cron_expr) {
+          patch.schedule = { kind: "cron", expr: params.cron_expr };
+        }
+
+        if (params.action_kind === "agent" || (params.prompt && params.action_kind !== "message")) {
+          const text = params.prompt ?? params.message ?? "";
+          if (!text) return textResult("prompt text is required for action_kind='agent'", true);
+          patch.action = { kind: "agent", prompt: text };
+        } else if (params.action_kind === "message" || params.message) {
+          const text = params.message ?? params.prompt ?? "";
+          if (!text) return textResult("message text is required for action_kind='message'", true);
+          patch.action = { kind: "message", text };
+        }
+
+        try {
+          const updated = scheduler.updateJob(target, patch, channelName);
+          if (!updated) return textResult(`No job matching "${target}" in ${channelName}.`, true);
+          return textResult(
+            JSON.stringify({
+              updated: true,
+              id: updated.id,
+              name: updated.name,
+              actionKind: updated.action.kind,
+              nextRunAtIso: updated.nextRunAtIso,
+            }),
+          );
+        } catch (err) {
+          return textResult(err instanceof Error ? err.message : String(err), true);
+        }
       }
 
       if (!params.name || !params.schedule_kind) {
@@ -188,15 +256,19 @@ function createScheduleTool(
         return textResult("message (or prompt) text is required", true);
       }
 
-      const created = scheduler.addJob({
-        name: params.name,
-        channel: channelName,
-        schedule,
-        action,
-      });
-      return textResult(
-        JSON.stringify({ created: true, id: created.id, name: created.name, nextRunAtIso: created.nextRunAtIso }),
-      );
+      try {
+        const created = scheduler.addJob({
+          name: params.name,
+          channel: channelName,
+          schedule,
+          action,
+        });
+        return textResult(
+          JSON.stringify({ created: true, id: created.id, name: created.name, nextRunAtIso: created.nextRunAtIso }),
+        );
+      } catch (err) {
+        return textResult(err instanceof Error ? err.message : String(err), true);
+      }
     },
   };
 }

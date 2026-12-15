@@ -195,6 +195,19 @@ export class PiChannelRunner {
     });
 
     const unsubscribe = agent.subscribe((event) => {
+      if (event.type === "tool_execution_end") {
+        const ms = event.durationMs !== undefined ? `${Math.round(event.durationMs)}ms` : "";
+        if (event.isError) {
+          const text =
+            Array.isArray(event.result?.content) && typeof event.result.content[0]?.text === "string"
+              ? event.result.content[0].text.replace(/\s+/g, " ").slice(0, 160)
+              : "error";
+          this.onLog("warn", `[tool:${channel.name}] ${event.toolName} FAILED${ms ? ` (${ms})` : ""}: ${text}`);
+        } else {
+          this.onLog("info", `[tool:${channel.name}] ${event.toolName} ok${ms ? ` (${ms})` : ""}`);
+        }
+        return;
+      }
       if (event.type !== "message_end" || event.message.role !== "assistant") return;
       const msg = event.message as AssistantMessage;
       const inputTokens = msg.usage.input ?? 0;
