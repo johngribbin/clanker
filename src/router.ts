@@ -344,6 +344,11 @@ export class ChannelRouter {
       );
       if (res.reply) {
         await this.transport.send(msg.chatId, res.reply);
+      } else {
+        this.log(
+          "warn",
+          `[turn:${channel.name}] empty reply (calls=${res.callsInTurn} out=${res.outputTokens}); nothing sent`,
+        );
       }
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);

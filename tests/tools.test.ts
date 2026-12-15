@@ -47,6 +47,29 @@ describe("channel tools", () => {
     expect((s1.content[0] as { text: string }).text).toContain('"created":true');
     expect(sched.listJobs("shared-list")).toHaveLength(1);
 
+    const s2 = await byName.schedule.execute("c6", {
+      operation: "update",
+      id_or_name: "Ping",
+      action_kind: "message",
+      message: "hello updated",
+    });
+    expect((s2.content[0] as { text: string }).text).toContain('"updated":true');
+
+    const s3 = await byName.schedule.execute("c7", { operation: "list" });
+    const listText = (s3.content[0] as { text: string }).text;
+    expect(listText).toContain("Active jobs (1):");
+    expect(listText).toContain("hello updated");
+
+    const s4 = await byName.schedule.execute("c8", {
+      operation: "add",
+      name: "Past job",
+      schedule_kind: "once",
+      run_at_iso: "2020-01-01T00:00:00Z",
+      action_kind: "message",
+      message: "nope",
+    });
+    expect(s4.isError).toBe(true);
+
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 });

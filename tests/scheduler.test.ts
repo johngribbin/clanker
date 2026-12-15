@@ -48,6 +48,17 @@ describe("JobScheduler (two-tier zero-LLM)", () => {
     expect(jobs.find((j) => j.id === staticJob.id)?.enabled).toBe(false);
     expect(jobs.find((j) => j.id === dynamicJob.id)?.enabled).toBe(true);
 
+    // Update works by id or name and recomputes nextRunAtIso
+    const updated = scheduler.updateJob(
+      "Daily list",
+      { schedule: { kind: "cron", expr: "30 6 * * *" }, action: { kind: "agent", prompt: "Updated prompt" } },
+      "shared-list",
+    );
+    expect(updated?.id).toBe(dynamicJob.id);
+    expect(updated?.schedule).toEqual({ kind: "cron", expr: "30 6 * * *" });
+    expect(updated?.action).toEqual({ kind: "agent", prompt: "Updated prompt" });
+    expect(updated?.nextRunAtIso).toBeTruthy();
+
     // Remove works by name or id
     expect(scheduler.removeJob("Daily list", "shared-list")?.id).toBe(dynamicJob.id);
     expect(scheduler.listJobs()).toHaveLength(1);

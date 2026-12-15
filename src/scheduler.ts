@@ -156,6 +156,42 @@ export class JobScheduler {
     return removed;
   }
 
+  updateJob(
+    idOrName: string,
+    patch: {
+      name?: string;
+      schedule?: JobSchedule;
+      action?: JobAction;
+      enabled?: boolean;
+    },
+    channel?: string,
+  ): ScheduledJob | null {
+    const job = this.jobs.find(
+      (j) =>
+        (!channel || j.channel === channel) &&
+        (j.id === idOrName || j.name.toLowerCase() === idOrName.toLowerCase()),
+    );
+    if (!job) return null;
+
+    const nextSchedule = patch.schedule ?? job.schedule;
+    const nextEnabled = patch.enabled ?? job.enabled;
+    const nextRunAtIso = nextEnabled
+      ? computeNextRunIso(nextSchedule, this.timezone, new Date())
+      : undefined;
+
+    if (nextEnabled && !nextRunAtIso) {
+      throw new Error(`Updated schedule for "${patch.name ?? job.name}" has no future run time`);
+    }
+
+    if (patch.name !== undefined) job.name = patch.name;
+    job.schedule = nextSchedule;
+    if (patch.action !== undefined) job.action = patch.action;
+    job.enabled = nextEnabled;
+    job.nextRunAtIso = nextRunAtIso;
+    this.save();
+    return { ...job };
+  }
+
   start(intervalMs = 15_000): void {
     if (this.timer) return;
     this.timer = setInterval(() => {
